@@ -9,7 +9,10 @@ delete table inet core
 
 define INTERNAL    = 10.10.0.0/16
 define FAC         = 10.10.10.0/24
+define BYOD        = 10.10.20.0/24
+define QUAR        = 10.10.40.0/24
 define BLDG        = 10.10.50.0/24
+define LEG         = 10.10.70.0/24
 define ADMIN       = 10.10.99.0/24
 define CORE        = 10.10.100.0/24
 define IDENT       = 10.10.105.0/24
@@ -22,6 +25,7 @@ define DC1         = 10.10.105.10
 define BANNER      = 10.10.110.10
 define RECORDS_DB  = 10.10.110.20
 define PAY         = 10.10.110.30
+define LEG_APP     = 10.10.70.10
 
 # AD client ports, to the domain controller only. dc1 pins its RPC ports to 49152-49159.
 define AD_TCP = { 88, 135, 389, 445, 464, 636, 3268, 3269, 49152-49159 }
@@ -53,6 +57,24 @@ table inet core {
     ip saddr $BLDG ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-35 DNS"
     ip saddr $BLDG ip daddr $IDENT counter log prefix "CORE R-36 DENY " group 1 drop
     ip saddr $BLDG ip daddr $FAC counter log prefix "CORE R-37 DENY " group 1 drop
+
+    # BYOD (personal devices). No clearpass/print host in the lab, so R-30/R-60 have no live
+    # target here; filtered DNS (R-29) is modelled, and the sideways move to FAC is denied (R-31).
+    ip saddr $BYOD ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-29 DNS"
+    ip saddr $BYOD ip daddr $FAC counter log prefix "CORE R-31 DENY " group 1 drop
+
+    # QUAR (non-compliant devices). The patch/remediation server is not modelled in the lab, so
+    # only filtered DNS (R-33) is reachable; everything else, including IDENT (R-34), is denied.
+    ip saddr $QUAR ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-33 DNS (remediation)"
+    ip saddr $QUAR ip daddr $IDENT counter log prefix "CORE R-34 DENY " group 1 drop
+
+    # LEG (legacy app that cannot be patched). Only the documented dependencies: DNS (R-38),
+    # named AD ports to dc1 (R-39) and the records database on 5432 (R-40, Oracle 1521 in the design).
+    ip saddr $LEG ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-38 DNS"
+    ip saddr $LEG_APP ip daddr $DC1 tcp dport { 389, 445 } counter accept comment "R-39 legacy LDAP/SMB to dc1"
+    ip saddr $LEG_APP ip daddr $RECORDS_DB tcp dport 5432 counter accept comment "R-40 legacy app to records db"
+    ip saddr $LEG ip daddr $IDENT counter log prefix "CORE R-39 DENY " group 1 drop
+    ip saddr $LEG ip daddr $RSTR counter log prefix "CORE R-40 DENY " group 1 drop
 
     # VPN pool
     ip saddr $VPN ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-50 DNS"

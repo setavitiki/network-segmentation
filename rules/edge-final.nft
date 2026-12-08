@@ -10,7 +10,10 @@ delete table ip edge_nat
 
 define INTERNAL    = 10.10.0.0/16
 define FAC         = 10.10.10.0/24
+define BYOD        = 10.10.20.0/24
+define QUAR        = 10.10.40.0/24
 define HVAC        = 10.10.50.100-10.10.50.199
+define LEG         = 10.10.70.0/24
 define UMBRELLA_VA = 10.10.100.10
 define VENDOR      = 203.0.113.20
 define RESOLVER    = 203.0.113.53
@@ -30,6 +33,9 @@ table inet edge {
     ip daddr @threat_feed counter log prefix "EDGE R-05 BLOCK threat-feed " group 1 drop
     oifname "eth1" udp dport 443 counter drop comment "R-05 QUIC blocked"
     ip saddr $FAC oifname "eth1" tcp dport { 80, 443 } counter accept comment "R-05 staff web"
+    ip saddr $BYOD oifname "eth1" tcp dport { 80, 443 } counter accept comment "R-07 student web"
+    ip saddr $LEG oifname "eth1" counter log prefix "EDGE R-11 DENY leg-internet " group 1 drop
+    ip saddr $QUAR oifname "eth1" counter log prefix "EDGE R-17 DENY quar-internet " group 1 drop
     ip saddr $HVAC ip daddr $VENDOR tcp dport 443 counter accept comment "R-09 controllers to vendor cloud"
     ip saddr $UMBRELLA_VA ip daddr $RESOLVER meta l4proto { tcp, udp } th dport 53 counter accept comment "R-13 DNS appliance to Umbrella"
     oifname "eth1" meta l4proto { tcp, udp } th dport { 53, 853 } counter log prefix "EDGE R-71 DENY dns-bypass " group 1 drop

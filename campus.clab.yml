@@ -42,8 +42,8 @@ topology:
       env:
         ROLE: "firewall"
         FW: "edge"
-        IFACES: "eth1=203.0.113.254/24 eth2=10.10.250.254/24 eth3=10.10.255.1/30"
-        ROUTES: "10.10.0.0/16 via 10.10.255.2"
+        IFACES: "eth1=203.0.113.254/24 eth2=10.10.250.1/24 eth3=172.16.0.1/30"
+        ROUTES: "10.10.0.0/16 via 172.16.0.2"
 
     vpn-laptop:                 # .10 = staff VPN user, .200 = IT-Admins part of the pool
       image: campus/node:latest
@@ -51,7 +51,7 @@ topology:
       env:
         ROLE: "host"
         IFACES: "eth1=10.10.250.10/24 eth1=10.10.250.200/24"
-        ROUTES: "default via 10.10.250.254"
+        ROUTES: "default via 10.10.250.1"
         DNS: "10.10.100.10"
 
     # ---------------- Core firewall and campus switch ----------------
@@ -61,17 +61,17 @@ topology:
       env:
         ROLE: "firewall"
         FW: "core"
-        IFACES: "eth1=10.10.255.2/30 eth2.10=10.10.10.254/24 eth2.50=10.10.50.254/24 eth2.99=10.10.99.254/24 eth2.100=10.10.100.254/24 eth2.105=10.10.105.254/24 eth2.110=10.10.110.254/24"
-        ROUTES: "default via 10.10.255.1"
+        IFACES: "eth1=172.16.0.2/30 eth2.10=10.10.10.254/24 eth2.20=10.10.20.254/24 eth2.40=10.10.40.254/24 eth2.50=10.10.50.254/24 eth2.70=10.10.70.254/24 eth2.99=10.10.99.254/24 eth2.100=10.10.100.254/24 eth2.105=10.10.105.254/24 eth2.110=10.10.110.254/24"
+        ROUTES: "default via 172.16.0.1"
 
     campus-sw:                  # eth1 = trunk to core-fw, the rest are access ports (port:VLAN)
       image: campus/net:latest
       group: switch
       env:
         ROLE: "switch"
-        PORTS: "eth1 eth2 eth3 eth4 eth5 eth6 eth7 eth8"
-        TRUNK: "eth1:10,50,99,100,105,110"
-        ACCESS: "eth2:10 eth3:50 eth4:99 eth5:100 eth6:105 eth7:110 eth8:110"
+        PORTS: "eth1 eth2 eth3 eth4 eth5 eth6 eth7 eth8 eth9 eth10 eth11 eth12"
+        TRUNK: "eth1:10,20,40,50,70,99,100,105,110"
+        ACCESS: "eth2:10 eth3:50 eth4:99 eth5:100 eth6:105 eth7:110 eth8:110 eth9:20 eth10:40 eth11:70 eth12:70"
 
     # ---------------- Campus zones ----------------
     staff-pc:                   # FAC, VLAN 10
@@ -136,6 +136,42 @@ topology:
         ROUTES: "default via 10.10.110.254"
         DNS: "10.10.100.10"
 
+    byod-pc:                    # BYOD, VLAN 20: student / personal device on eduroam
+      image: campus/node:latest
+      group: campus
+      env:
+        ROLE: "host"
+        IFACES: "eth1=10.10.20.10/24"
+        ROUTES: "default via 10.10.20.254"
+        DNS: "10.10.100.10"
+
+    quar-pc:                    # QUAR, VLAN 40: device ClearPass has flagged non-compliant
+      image: campus/node:latest
+      group: campus
+      env:
+        ROLE: "host"
+        IFACES: "eth1=10.10.40.10/24"
+        ROUTES: "default via 10.10.40.254"
+        DNS: "10.10.100.10"
+
+    leg-app:                    # LEG, VLAN 70: old app server that cannot be patched (.10, 8080)
+      image: campus/node:latest
+      group: campus
+      env:
+        ROLE: "host"
+        IFACES: "eth1=10.10.70.10/24"
+        ROUTES: "default via 10.10.70.254"
+        DNS: "10.10.100.10"
+
+    leg-db:                     # LEG, VLAN 70: legacy database (.11, PostgreSQL 5432 for Oracle 1521)
+      image: campus/node:latest
+      group: campus
+      env:
+        ROLE: "db"
+        IFACES: "eth1=10.10.70.11/24"
+        ROUTES: "default via 10.10.70.254"
+        DNS: "10.10.100.10"
+
   links:
     - endpoints: ["isp:eth1", "edge-fw:eth1"]
     - endpoints: ["isp:eth2", "attacker:eth1"]
@@ -150,3 +186,7 @@ topology:
     - endpoints: ["campus-sw:eth6", "dc1:eth1"]
     - endpoints: ["campus-sw:eth7", "banner:eth1"]
     - endpoints: ["campus-sw:eth8", "records-db:eth1"]
+    - endpoints: ["campus-sw:eth9", "byod-pc:eth1"]
+    - endpoints: ["campus-sw:eth10", "quar-pc:eth1"]
+    - endpoints: ["campus-sw:eth11", "leg-app:eth1"]
+    - endpoints: ["campus-sw:eth12", "leg-db:eth1"]

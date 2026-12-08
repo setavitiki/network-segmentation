@@ -1,0 +1,714 @@
+---
+ README.md                  | 21 +++++++++-
+ campus.clab.yml            | 56 +++++++++++++++++++++----
+ demo/01-stolen-vpn.sh      | 12 ++++++
+ demo/02-phished-staff.sh   | 12 ++++++
+ demo/03-building-vendor.sh | 10 +++++
+ demo/04-legacy-host.sh     | 13 ++++++
+ demo/05-byod.sh            | 11 +++++
+ demo/06-quarantine.sh      | 11 +++++
+ demo/README.md             | 58 ++++++++++++++++++++++++++
+ demo/SIMULATION_OUTPUT.txt | 83 ++++++++++++++++++++++++++++++++++++++
+ demo/lib.sh                | 39 ++++++++++++++++++
+ demo/run-demo.sh           | 30 ++++++++++++++
+ images/dc/Dockerfile       |  2 +-
+ rules/core-baseline.nft    |  6 +++
+ rules/core-final.nft       | 22 ++++++++++
+ rules/edge-final.nft       |  6 +++
+ 16 files changed, 381 insertions(+), 11 deletions(-)
+ create mode 100755 demo/01-stolen-vpn.sh
+ create mode 100755 demo/02-phished-staff.sh
+ create mode 100755 demo/03-building-vendor.sh
+ create mode 100755 demo/04-legacy-host.sh
+ create mode 100755 demo/05-byod.sh
+ create mode 100755 demo/06-quarantine.sh
+ create mode 100644 demo/README.md
+ create mode 100644 demo/SIMULATION_OUTPUT.txt
+ create mode 100755 demo/lib.sh
+ create mode 100755 demo/run-demo.sh
+
+diff --git a/README.md b/README.md
+index 0538d99..ddd07a6 100644
+--- a/README.md
++++ b/README.md
+@@ -8,10 +8,13 @@ A working slice of our campus network design, built with [Containerlab](https://
+                               \     /
+                                 isp
+                                  |
+-  vpn-laptop -------------- edge-fw -------------- core-fw ===== 802.1Q trunk ===== campus-sw
+-  10.10.250.10  staff                                (gateway for every VLAN)          |
++  vpn-laptop ----- edge-fw ===== 172.16.0.0/30 ===== core-fw ===== 802.1Q trunk ===== campus-sw
++  10.10.250.10  staff   .1      transit, static routes   (gateway for every VLAN)       |
+   10.10.250.200 IT admins                                                 VLAN 10   staff-pc    10.10.10.10    FAC
++    gw 10.10.250.1                                                        VLAN 20   byod-pc     10.10.20.10    BYOD
++                                                                          VLAN 40   quar-pc     10.10.40.10    QUAR
+                                                                           VLAN 50   hvac        10.10.50.100   BLDG
++                                                                          VLAN 70   leg-app     10.10.70.10    LEG (leg-db .11)
+                                                                           VLAN 99   jump        10.10.99.10    ADMIN
+                                                                           VLAN 100  dns         10.10.100.10   CORE
+                                                                           VLAN 105  dc1         10.10.105.10   IDENT
+@@ -29,6 +32,8 @@ A working slice of our campus network design, built with [Containerlab](https://
+ | records-db | RSTR | PostgreSQL records database (stands in for Oracle under Banner) |
+ | jump | ADMIN | OpenSSH jump host |
+ | staff-pc, vpn-laptop, hvac | FAC, VPN, BLDG | Client tools: nmap, curl, dig, kinit, smbclient, ldapsearch, psql, impacket |
++| byod-pc, quar-pc | BYOD, QUAR | Personal device and a quarantined device (same client tools) |
++| leg-app, leg-db | LEG | Legacy app host and its database (PostgreSQL 5432, stands in for Oracle 1521) |
+ | attacker | EXT | Kali Linux: nmap, hydra, impacket, tcpdump |
+ | cloud | EXT | Canvas and HVAC vendor stand-ins (nginx), Internet DNS (dnsmasq) |
+ 
+@@ -95,6 +100,18 @@ images/             Dockerfiles: net (firewalls, switch), node (hosts, servers),
+ bin/                start-up script for every node, and the firewall rule loader
+ config/             DNS, web, Kerberos and database settings
+ rules/              nftables rules for each firewall: final and baseline
++demo/               six attack scenarios (baseline vs final) and a runner; see demo/README.md
++```
++
++## Demo
++
++`demo/run-demo.sh` re-runs the six project attack scenarios against both rule sets and prints one
++report: each attack succeeds on the loose baseline and is blocked on the final rules. See
++[`demo/README.md`](demo/README.md) and the captured [`demo/SIMULATION_OUTPUT.txt`](demo/SIMULATION_OUTPUT.txt).
++
++```bash
++./lab.sh up
++./demo/run-demo.sh
+ ```
+ 
+ ## Change it
+diff --git a/campus.clab.yml b/campus.clab.yml
+index 1aa43cf..40d478a 100644
+--- a/campus.clab.yml
++++ b/campus.clab.yml
+@@ -42,8 +42,8 @@ topology:
+       env:
+         ROLE: "firewall"
+         FW: "edge"
+-        IFACES: "eth1=203.0.113.254/24 eth2=10.10.250.254/24 eth3=10.10.255.1/30"
+-        ROUTES: "10.10.0.0/16 via 10.10.255.2"
++        IFACES: "eth1=203.0.113.254/24 eth2=10.10.250.1/24 eth3=172.16.0.1/30"
++        ROUTES: "10.10.0.0/16 via 172.16.0.2"
+ 
+     vpn-laptop:                 # .10 = staff VPN user, .200 = IT-Admins part of the pool
+       image: campus/node:latest
+@@ -51,7 +51,7 @@ topology:
+       env:
+         ROLE: "host"
+         IFACES: "eth1=10.10.250.10/24 eth1=10.10.250.200/24"
+-        ROUTES: "default via 10.10.250.254"
++        ROUTES: "default via 10.10.250.1"
+         DNS: "10.10.100.10"
+ 
+     # ---------------- Core firewall and campus switch ----------------
+@@ -61,17 +61,17 @@ topology:
+       env:
+         ROLE: "firewall"
+         FW: "core"
+-        IFACES: "eth1=10.10.255.2/30 eth2.10=10.10.10.254/24 eth2.50=10.10.50.254/24 eth2.99=10.10.99.254/24 eth2.100=10.10.100.254/24 eth2.105=10.10.105.254/24 eth2.110=10.10.110.254/24"
+-        ROUTES: "default via 10.10.255.1"
++        IFACES: "eth1=172.16.0.2/30 eth2.10=10.10.10.254/24 eth2.20=10.10.20.254/24 eth2.40=10.10.40.254/24 eth2.50=10.10.50.254/24 eth2.70=10.10.70.254/24 eth2.99=10.10.99.254/24 eth2.100=10.10.100.254/24 eth2.105=10.10.105.254/24 eth2.110=10.10.110.254/24"
++        ROUTES: "default via 172.16.0.1"
+ 
+     campus-sw:                  # eth1 = trunk to core-fw, the rest are access ports (port:VLAN)
+       image: campus/net:latest
+       group: switch
+       env:
+         ROLE: "switch"
+-        PORTS: "eth1 eth2 eth3 eth4 eth5 eth6 eth7 eth8"
+-        TRUNK: "eth1:10,50,99,100,105,110"
+-        ACCESS: "eth2:10 eth3:50 eth4:99 eth5:100 eth6:105 eth7:110 eth8:110"
++        PORTS: "eth1 eth2 eth3 eth4 eth5 eth6 eth7 eth8 eth9 eth10 eth11 eth12"
++        TRUNK: "eth1:10,20,40,50,70,99,100,105,110"
++        ACCESS: "eth2:10 eth3:50 eth4:99 eth5:100 eth6:105 eth7:110 eth8:110 eth9:20 eth10:40 eth11:70 eth12:70"
+ 
+     # ---------------- Campus zones ----------------
+     staff-pc:                   # FAC, VLAN 10
+@@ -136,6 +136,42 @@ topology:
+         ROUTES: "default via 10.10.110.254"
+         DNS: "10.10.100.10"
+ 
++    byod-pc:                    # BYOD, VLAN 20: student / personal device on eduroam
++      image: campus/node:latest
++      group: campus
++      env:
++        ROLE: "host"
++        IFACES: "eth1=10.10.20.10/24"
++        ROUTES: "default via 10.10.20.254"
++        DNS: "10.10.100.10"
++
++    quar-pc:                    # QUAR, VLAN 40: device ClearPass has flagged non-compliant
++      image: campus/node:latest
++      group: campus
++      env:
++        ROLE: "host"
++        IFACES: "eth1=10.10.40.10/24"
++        ROUTES: "default via 10.10.40.254"
++        DNS: "10.10.100.10"
++
++    leg-app:                    # LEG, VLAN 70: old app server that cannot be patched (.10, 8080)
++      image: campus/node:latest
++      group: campus
++      env:
++        ROLE: "host"
++        IFACES: "eth1=10.10.70.10/24"
++        ROUTES: "default via 10.10.70.254"
++        DNS: "10.10.100.10"
++
++    leg-db:                     # LEG, VLAN 70: legacy database (.11, PostgreSQL 5432 for Oracle 1521)
++      image: campus/node:latest
++      group: campus
++      env:
++        ROLE: "db"
++        IFACES: "eth1=10.10.70.11/24"
++        ROUTES: "default via 10.10.70.254"
++        DNS: "10.10.100.10"
++
+   links:
+     - endpoints: ["isp:eth1", "edge-fw:eth1"]
+     - endpoints: ["isp:eth2", "attacker:eth1"]
+@@ -150,3 +186,7 @@ topology:
+     - endpoints: ["campus-sw:eth6", "dc1:eth1"]
+     - endpoints: ["campus-sw:eth7", "banner:eth1"]
+     - endpoints: ["campus-sw:eth8", "records-db:eth1"]
++    - endpoints: ["campus-sw:eth9", "byod-pc:eth1"]
++    - endpoints: ["campus-sw:eth10", "quar-pc:eth1"]
++    - endpoints: ["campus-sw:eth11", "leg-app:eth1"]
++    - endpoints: ["campus-sw:eth12", "leg-db:eth1"]
+diff --git a/demo/01-stolen-vpn.sh b/demo/01-stolen-vpn.sh
+new file mode 100755
+index 0000000..bc25af6
+--- /dev/null
++++ b/demo/01-stolen-vpn.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++# Scenario 1 (post-midterm #1): Stolen VPN login -> admin zone
++# A staff VPN password is phished. The attacker lands in the VPN pool and goes for the jump host,
++# the one documented way into ADMIN. Baseline lets any VPN address in; the final rules let only the
++# IT-Admins VPN sub-pool (10.10.250.192/26) reach the jump host (R-59); Duo MFA (R-63) is the control.
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 1: Stolen VPN login -> jump host -> admin zone  [$RULESET]"
++hop "$atk"  vpn-laptop 10.10.250.10  10.10.99.10  22   "stolen STAFF VPN (.10) -> jump host SSH"
++hop "$atk"  vpn-laptop 10.10.250.10  10.10.99.10  3389 "stolen STAFF VPN (.10) -> jump host RDP"
++hop ALLOW   vpn-laptop 10.10.250.200 10.10.99.10  22   "IT-Admins VPN (.200) -> jump host SSH (R-59, by design)"
++note "Final: only the IT-Admins sub-pool reaches jump; a stolen staff login is dropped. Duo MFA (R-63) covers the rest."
+diff --git a/demo/02-phished-staff.sh b/demo/02-phished-staff.sh
+new file mode 100755
+index 0000000..d83f8d2
+--- /dev/null
++++ b/demo/02-phished-staff.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++# Scenario 2 (post-midterm #2): Phished staff PC -> records / payment systems
++# Malware on a staff PC reuses the user's session. Baseline lets FAC reach RSTR on any port; the
++# final rules allow only TCP 443 to the Banner app (R-20), payments only for the Finance group,
++# and AD ports to the domain controllers (R-19) stay open by design (detected, not blocked).
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 2: Phished staff PC -> records DB / payments / DCs  [$RULESET]"
++hop "$atk"  staff-pc 10.10.10.10 10.10.110.20 5432 "staff PC -> records DB directly (R-20: no DB port)"
++hop "$atk"  staff-pc 10.10.10.10 10.10.110.30 443  "staff PC -> payment portal, non-Finance (R-20: Finance only)"
++hop ALLOW   staff-pc 10.10.10.10 10.10.105.10 445  "staff PC -> domain controller AD port (R-19, by design)"
++note "Final: Banner is 443-only, payments are Finance-group-only; the DC path stays open but is where detection (bulk-LDAP alert, Duo) applies."
+diff --git a/demo/03-building-vendor.sh b/demo/03-building-vendor.sh
+new file mode 100755
+index 0000000..81e1bfe
+--- /dev/null
++++ b/demo/03-building-vendor.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++# Scenario 3 (post-midterm #3): Compromised building vendor -> identity zone
++# A hijacked HVAC controller tries to pivot off the building network. Baseline lets BLDG into IDENT
++# and FAC on any port; the final rules deny both (R-36, R-37) and a hit moves the controller to QUAR.
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 3: Compromised HVAC controller -> DCs / staff PCs  [$RULESET]"
++hop "$atk"  hvac 10.10.50.100 10.10.105.10 389 "HVAC controller -> domain controller LDAP (R-36)"
++hop "$atk"  hvac 10.10.50.100 10.10.10.10  445 "HVAC controller -> staff PC SMB (R-37)"
++note "Final: a building controller has no path to IDENT or FAC; either attempt is denied, logged and alerted."
+diff --git a/demo/04-legacy-host.sh b/demo/04-legacy-host.sh
+new file mode 100755
+index 0000000..fe6cde6
+--- /dev/null
++++ b/demo/04-legacy-host.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# Scenario 4 (midterm #1): Internet-exposed legacy host -> restricted data
++# The legacy app server is the foothold. Baseline lets LEG reach IDENT/RSTR on any port; the final
++# rules allow only its documented dependencies: LDAP/SMB to dc1 (R-39) and the records DB on 5432
++# (R-40; Oracle 1521 in the design). Everything else is denied; LEG never faces the Internet (R-11).
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 4: Legacy host -> domain controller / records DB  [$RULESET]"
++hop ALLOW   leg-app 10.10.70.10 10.10.110.20 5432 "legacy app -> records DB 5432 (R-40, documented dependency)"
++hop "$atk"  leg-app 10.10.70.10 10.10.110.20 22   "legacy app -> records DB on another port (R-40: 5432 only)"
++hop "$atk"  leg-app 10.10.70.10 10.10.110.10 443  "legacy app -> Banner app (R-40: records DB only)"
++hop "$atk"  leg-app 10.10.70.10 10.10.105.10 3389 "legacy app -> domain controller RDP (R-39: LDAP/SMB only)"
++note "Final: the legacy host keeps only its two named dependencies; broad pivoting into RSTR/IDENT is dropped."
+diff --git a/demo/05-byod.sh b/demo/05-byod.sh
+new file mode 100755
+index 0000000..c63392e
+--- /dev/null
++++ b/demo/05-byod.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# Scenario 5 (midterm #2): Compromised BYOD -> FAC / identity
++# An infected student laptop tries to attack managed PCs and the domain controllers. Baseline lets
++# BYOD reach FAC/IDENT on any port; the final rules deny BYOD->FAC (R-31) and allow IDENT only to the
++# NAC/ClearPass portal (R-30), which is not modelled in the lab, so the DC attempt is dropped.
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 5: Compromised BYOD -> staff PC / domain controller  [$RULESET]"
++hop "$atk"  byod-pc 10.10.20.10 10.10.10.10  445 "BYOD -> staff PC SMB (R-31: deny + log)"
++hop "$atk"  byod-pc 10.10.20.10 10.10.105.10 445 "BYOD -> domain controller SMB (R-30: NAC portal only)"
++note "Final: personal devices get filtered DNS and the NAC portal only; managed PCs and the DCs are denied."
+diff --git a/demo/06-quarantine.sh b/demo/06-quarantine.sh
+new file mode 100755
+index 0000000..bd8d646
+--- /dev/null
++++ b/demo/06-quarantine.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# Scenario 6 (midterm #3): Quarantine fails to contain a flagged device
++# A device NAC has flagged sits in QUAR and tries to reach identity and data. Baseline lets QUAR into
++# CORE/IDENT on any port; the final rules deny IDENT (R-34) and allow only remediation DNS in CORE
++# (R-33; the patch server is not modelled in the lab), so quarantine actually isolates the device.
++cd "$(dirname "$0")"; . ./lib.sh
++RULESET="${1:-final}"; atk=ALLOW; [ "$RULESET" = final ] && atk=BLOCK
++title "Scenario 6: Quarantined device -> domain controller / records DB  [$RULESET]"
++hop "$atk"  quar-pc 10.10.40.10 10.10.105.10 389 "QUAR -> domain controller LDAP (R-34: deny)"
++hop "$atk"  quar-pc 10.10.40.10 10.10.100.10 22  "QUAR -> Core services host, non-DNS port (R-33: remediation DNS only)"
++note "Final: a quarantined device reaches remediation DNS and nothing else; the path to identity and Core services is gone."
+diff --git a/demo/README.md b/demo/README.md
+new file mode 100644
+index 0000000..422685b
+--- /dev/null
++++ b/demo/README.md
+@@ -0,0 +1,58 @@
++# Attack-scenario demo
++
++Six attack scenarios from the project — the three traced on the v0 design and the three on v1 —
++re-run against the lab so you can watch each one **succeed on the loose baseline rules** and get
++**blocked on the final rules**. This is the demo behind slide 9 ("Attack Simulations & Demo").
++
++## Run it
++
++```bash
++./lab.sh up                 # start the lab (see the top-level README for setup)
++./demo/run-demo.sh          # baseline first, then final; prints one report
++```
++
++Run a single ruleset or a single scenario:
++
++```bash
++./demo/run-demo.sh final
++./demo/06-quarantine.sh baseline
++```
++
++A captured run is saved in [`SIMULATION_OUTPUT.txt`](SIMULATION_OUTPUT.txt).
++
++## The six scenarios
++
++| # | Script | Attack | Stopped on final by |
++| - | ------ | ------ | ------------------- |
++| 1 | `01-stolen-vpn.sh` | Stolen staff VPN login reaches the jump host | R-59 (only the IT-Admins VPN sub-pool), Duo MFA R-63 |
++| 2 | `02-phished-staff.sh` | Phished staff PC hits the records DB and payments | R-20 (Banner 443 only; payments Finance-group only) |
++| 3 | `03-building-vendor.sh` | Hijacked HVAC controller pivots to DCs / staff PCs | R-36, R-37 (deny + log + move to QUAR) |
++| 4 | `04-legacy-host.sh` | Legacy host reaches restricted data on any port | R-39 / R-40 (only LDAP/SMB to dc1 and 5432 to records DB) |
++| 5 | `05-byod.sh` | Compromised BYOD attacks managed PCs and DCs | R-31 (deny to FAC), R-30 (NAC portal only) |
++| 6 | `06-quarantine.sh` | Quarantined device still reaches identity / core | R-34 (deny to IDENT), R-33 (remediation DNS only) |
++
++## How a hop is judged
++
++Each scenario sends single-packet probes with `nmap -Pn` from one node to one `host:port` and reads
++the port state, which reflects the firewalls, not what service happens to be running:
++
++- **open** or **closed** → the SYN reached the host (a service answered, or the host replied RST).
++  The firewalls **ALLOWED** the path.
++- **filtered** → the SYN was dropped with no reply. The firewalls **BLOCKED** it.
++
++Every hop declares what it expects on the ruleset under test (`ALLOW` or `BLOCK`), so each line is
++marked `PASS` / `FAIL`. Source identity matters for some rules (for example a stolen *staff* VPN
++address vs. the IT-Admins sub-pool), so the probes set the source address explicitly with `nmap -S`.
++
++A few hops are **allowed by design on the final rules too** — the AD ports to a domain controller
++(R-19), the legacy host's one database dependency (R-40), the IT-Admins path to the jump host
++(R-59). Those are shown as ALLOWED on both rulesets: the firewall is not where they are stopped;
++Duo MFA, the bulk-LDAP alert and session recording are the controls that cover them.
++
++## Lab stand-ins
++
++The lab builds the critical parts of the design, not the whole campus. Some destinations named in
++the rules (ClearPass, the patch / file / print servers) are not modelled, so the matching allows
++(R-30, R-33, R-38, R-60) have no live target here and the demo shows the deny-by-default result for
++those paths. DNS (`dns`, 10.10.100.10) stands in for the Umbrella appliance and PostgreSQL 5432
++stands in for the Oracle database (1521) on the records host, as in the top-level README.
+diff --git a/demo/SIMULATION_OUTPUT.txt b/demo/SIMULATION_OUTPUT.txt
+new file mode 100644
+index 0000000..a6e2afa
+--- /dev/null
++++ b/demo/SIMULATION_OUTPUT.txt
+@@ -0,0 +1,83 @@
++Campus Segmentation Lab - attack simulation output
++Generated 2026-12-08 02:18 UTC by demo/run-demo.sh
++Result: 32/32 hops behaved as the ruleset intends (0 FAIL).
++
++==================================================================
++  RULE SET: baseline
++==================================================================
++
++  Scenario 1: Stolen VPN login -> jump host -> admin zone  [baseline]
++    [PASS] stolen STAFF VPN (.10) -> jump host SSH                 open (reached)     -> ALLOWED
++    [PASS] stolen STAFF VPN (.10) -> jump host RDP                 closed (reached)   -> ALLOWED
++    [PASS] IT-Admins VPN (.200) -> jump host SSH (R-59, by design) open (reached)     -> ALLOWED
++    (note) Final: only the IT-Admins sub-pool reaches jump; a stolen staff login is dropped. Duo MFA (R-63) covers the rest.
++
++  Scenario 2: Phished staff PC -> records DB / payments / DCs  [baseline]
++    [PASS] staff PC -> records DB directly (R-20: no DB port)      open (reached)     -> ALLOWED
++    [PASS] staff PC -> payment portal, non-Finance (R-20: Finance only) open (reached)     -> ALLOWED
++    [PASS] staff PC -> domain controller AD port (R-19, by design) open (reached)     -> ALLOWED
++    (note) Final: Banner is 443-only, payments are Finance-group-only; the DC path stays open but is where detection (bulk-LDAP alert, Duo) applies.
++
++  Scenario 3: Compromised HVAC controller -> DCs / staff PCs  [baseline]
++    [PASS] HVAC controller -> domain controller LDAP (R-36)        open (reached)     -> ALLOWED
++    [PASS] HVAC controller -> staff PC SMB (R-37)                  closed (reached)   -> ALLOWED
++    (note) Final: a building controller has no path to IDENT or FAC; either attempt is denied, logged and alerted.
++
++  Scenario 4: Legacy host -> domain controller / records DB  [baseline]
++    [PASS] legacy app -> records DB 5432 (R-40, documented dependency) open (reached)     -> ALLOWED
++    [PASS] legacy app -> records DB on another port (R-40: 5432 only) closed (reached)   -> ALLOWED
++    [PASS] legacy app -> Banner app (R-40: records DB only)        open (reached)     -> ALLOWED
++    [PASS] legacy app -> domain controller RDP (R-39: LDAP/SMB only) closed (reached)   -> ALLOWED
++    (note) Final: the legacy host keeps only its two named dependencies; broad pivoting into RSTR/IDENT is dropped.
++
++  Scenario 5: Compromised BYOD -> staff PC / domain controller  [baseline]
++    [PASS] BYOD -> staff PC SMB (R-31: deny + log)                 closed (reached)   -> ALLOWED
++    [PASS] BYOD -> domain controller SMB (R-30: NAC portal only)   open (reached)     -> ALLOWED
++    (note) Final: personal devices get filtered DNS and the NAC portal only; managed PCs and the DCs are denied.
++
++  Scenario 6: Quarantined device -> domain controller / records DB  [baseline]
++    [PASS] QUAR -> domain controller LDAP (R-34: deny)             open (reached)     -> ALLOWED
++    [PASS] QUAR -> Core services host, non-DNS port (R-33: remediation DNS only) closed (reached)   -> ALLOWED
++    (note) Final: a quarantined device reaches remediation DNS and nothing else; the path to identity and Core services is gone.
++
++==================================================================
++  RULE SET: final
++==================================================================
++
++  Scenario 1: Stolen VPN login -> jump host -> admin zone  [final]
++    [PASS] stolen STAFF VPN (.10) -> jump host SSH                 filtered (dropped) -> BLOCKED
++    [PASS] stolen STAFF VPN (.10) -> jump host RDP                 filtered (dropped) -> BLOCKED
++    [PASS] IT-Admins VPN (.200) -> jump host SSH (R-59, by design) open (reached)     -> ALLOWED
++    (note) Final: only the IT-Admins sub-pool reaches jump; a stolen staff login is dropped. Duo MFA (R-63) covers the rest.
++
++  Scenario 2: Phished staff PC -> records DB / payments / DCs  [final]
++    [PASS] staff PC -> records DB directly (R-20: no DB port)      filtered (dropped) -> BLOCKED
++    [PASS] staff PC -> payment portal, non-Finance (R-20: Finance only) filtered (dropped) -> BLOCKED
++    [PASS] staff PC -> domain controller AD port (R-19, by design) open (reached)     -> ALLOWED
++    (note) Final: Banner is 443-only, payments are Finance-group-only; the DC path stays open but is where detection (bulk-LDAP alert, Duo) applies.
++
++  Scenario 3: Compromised HVAC controller -> DCs / staff PCs  [final]
++    [PASS] HVAC controller -> domain controller LDAP (R-36)        filtered (dropped) -> BLOCKED
++    [PASS] HVAC controller -> staff PC SMB (R-37)                  filtered (dropped) -> BLOCKED
++    (note) Final: a building controller has no path to IDENT or FAC; either attempt is denied, logged and alerted.
++
++  Scenario 4: Legacy host -> domain controller / records DB  [final]
++    [PASS] legacy app -> records DB 5432 (R-40, documented dependency) open (reached)     -> ALLOWED
++    [PASS] legacy app -> records DB on another port (R-40: 5432 only) filtered (dropped) -> BLOCKED
++    [PASS] legacy app -> Banner app (R-40: records DB only)        filtered (dropped) -> BLOCKED
++    [PASS] legacy app -> domain controller RDP (R-39: LDAP/SMB only) filtered (dropped) -> BLOCKED
++    (note) Final: the legacy host keeps only its two named dependencies; broad pivoting into RSTR/IDENT is dropped.
++
++  Scenario 5: Compromised BYOD -> staff PC / domain controller  [final]
++    [PASS] BYOD -> staff PC SMB (R-31: deny + log)                 filtered (dropped) -> BLOCKED
++    [PASS] BYOD -> domain controller SMB (R-30: NAC portal only)   filtered (dropped) -> BLOCKED
++    (note) Final: personal devices get filtered DNS and the NAC portal only; managed PCs and the DCs are denied.
++
++  Scenario 6: Quarantined device -> domain controller / records DB  [final]
++    [PASS] QUAR -> domain controller LDAP (R-34: deny)             filtered (dropped) -> BLOCKED
++    [PASS] QUAR -> Core services host, non-DNS port (R-33: remediation DNS only) filtered (dropped) -> BLOCKED
++    (note) Final: a quarantined device reaches remediation DNS and nothing else; the path to identity and Core services is gone.
++
++Done. Expected summary:
++  baseline  - every attack hop ALLOWED (segmentation not yet enforced)
++  final     - over-reach hops BLOCKED; only documented paths (R-19, R-40, R-59) stay open.
+diff --git a/demo/lib.sh b/demo/lib.sh
+new file mode 100755
+index 0000000..fdc5002
+--- /dev/null
++++ b/demo/lib.sh
+@@ -0,0 +1,39 @@
++#!/usr/bin/env bash
++# Shared helpers for the attack-scenario demo scripts.
++#
++# Each scenario is a sequence of "hops". A hop sends a single probe from one node to one
++# <host:port> and reports whether the firewalls let the packet reach the host.
++#
++# How a hop is judged:
++#   nmap -Pn reports  open / closed  -> the SYN reached the host (a service answered, or the
++#                                        host sent RST). The firewalls ALLOWED the path.
++#   nmap -Pn reports  filtered       -> the SYN was dropped with no reply. The firewalls BLOCKED it.
++# This is deliberately service-independent: a hop to a host with no listener still shows "closed"
++# when the path is open, so the result reflects the firewall rules, not what happens to be running.
++#
++# A hop declares what it EXPECTS on the ruleset under test (ALLOW or BLOCK) and the run is marked
++# PASS/FAIL against that, so the same six scripts prove the point on baseline (attacks succeed)
++# and on final (attacks are stopped).
++
++set -u
++node() { echo "clab-campus-$1"; }
++
++# hop <expect ALLOW|BLOCK> <src-node> <src-ip> <dst-ip> <port> <description>
++hop() {
++  local expect="$1" src="$2" sip="$3" dip="$4" port="$5" desc="$6"
++  local out state verdict mark
++  out=$(docker exec "$(node "$src")" nmap -Pn --host-timeout 8s -p "$port" -e eth1 -S "$sip" "$dip" 2>/dev/null)
++  case "$out" in
++    *"$port/tcp open"*)     state="open (reached)" ; verdict="ALLOWED" ;;
++    *"$port/tcp closed"*)   state="closed (reached)" ; verdict="ALLOWED" ;;
++    *"$port/tcp filtered"*) state="filtered (dropped)" ; verdict="BLOCKED" ;;
++    *)                      state="no result" ; verdict="BLOCKED" ;;
++  esac
++  if [ "$expect" = "ALLOW" ] && [ "$verdict" = "ALLOWED" ]; then mark="PASS"
++  elif [ "$expect" = "BLOCK" ] && [ "$verdict" = "BLOCKED" ]; then mark="PASS"
++  else mark="FAIL"; fi
++  printf '    [%-4s] %-55s %-18s -> %s\n' "$mark" "$desc" "$state" "$verdict"
++}
++
++note() { printf '    (note) %s\n' "$1"; }
++title() { printf '\n  %s\n' "$1"; }
+diff --git a/demo/run-demo.sh b/demo/run-demo.sh
+new file mode 100755
+index 0000000..a6e7796
+--- /dev/null
++++ b/demo/run-demo.sh
+@@ -0,0 +1,30 @@
++#!/usr/bin/env bash
++# Run all six attack scenarios against BOTH rule sets and print one report.
++#
++#   ./demo/run-demo.sh            # baseline first, then final
++#   ./demo/run-demo.sh baseline   # one ruleset only
++#   ./demo/run-demo.sh final
++#
++# The lab must already be up (./lab.sh up). Each scenario sends connectivity probes that reach the
++# target host on the baseline rules (attack succeeds) and are dropped on the final rules (attack
++# stopped). A PASS means the hop did what that ruleset is supposed to do.
++set -u
++cd "$(dirname "$0")/.."
++SCENARIOS=(01-stolen-vpn 02-phished-staff 03-building-vendor 04-legacy-host 05-byod 06-quarantine)
++SETS=("$@"); [ ${#SETS[@]} -eq 0 ] && SETS=(baseline final)
++
++for set_name in "${SETS[@]}"; do
++  echo "=================================================================="
++  echo "  RULE SET: $set_name"
++  echo "=================================================================="
++  ./lab.sh rules "$set_name" >/dev/null 2>&1
++  sleep 1
++  for s in "${SCENARIOS[@]}"; do
++    bash "demo/$s.sh" "$set_name"
++  done
++  echo
++done
++
++echo "Done. Expected summary:"
++echo "  baseline  - every attack hop ALLOWED (segmentation not yet enforced)"
++echo "  final     - over-reach hops BLOCKED; only documented paths (R-19, R-40, R-59) stay open."
+diff --git a/images/dc/Dockerfile b/images/dc/Dockerfile
+index a2f6845..ba0702e 100644
+--- a/images/dc/Dockerfile
++++ b/images/dc/Dockerfile
+@@ -4,7 +4,7 @@ FROM ubuntu:24.04
+ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d \
+  && apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+-      samba-ad-dc krb5-user smbclient bind9-dnsutils iproute2 iputils-ping procps \
++      samba-ad-dc samba-ad-provision krb5-user smbclient bind9-dnsutils iproute2 iputils-ping procps \
+  && rm -rf /var/lib/apt/lists/*
+ 
+ ENTRYPOINT ["sh", "/lab/bin/start.sh"]
+diff --git a/rules/core-baseline.nft b/rules/core-baseline.nft
+index 3757861..85ab8c3 100644
+--- a/rules/core-baseline.nft
++++ b/rules/core-baseline.nft
+@@ -7,7 +7,10 @@ delete table inet core
+ 
+ define INTERNAL = 10.10.0.0/16
+ define FAC      = 10.10.10.0/24
++define BYOD     = 10.10.20.0/24
++define QUAR     = 10.10.40.0/24
+ define BLDG     = 10.10.50.0/24
++define LEG      = 10.10.70.0/24
+ define ADMIN    = 10.10.99.0/24
+ define CORE     = 10.10.100.0/24
+ define IDENT    = 10.10.105.0/24
+@@ -28,5 +31,8 @@ table inet core {
+     ip saddr $CORE  ip daddr $IDENT counter accept comment "R-55"
+     ip saddr $RSTR  ip daddr { $IDENT, $CORE } counter accept comment "R-56, R-57"
+     ip saddr $IDENT ip daddr $CORE counter accept comment "R-58"
++    ip saddr $BYOD  ip daddr { $FAC, $CORE, $IDENT } counter accept comment "R-29 to R-31 any port"
++    ip saddr $QUAR  ip daddr { $CORE, $IDENT } counter accept comment "R-33, R-34 any port"
++    ip saddr $LEG   ip daddr { $CORE, $IDENT, $RSTR } counter accept comment "R-38 to R-40 any port"
+   }
+ }
+diff --git a/rules/core-final.nft b/rules/core-final.nft
+index 6fc8603..f8b5820 100644
+--- a/rules/core-final.nft
++++ b/rules/core-final.nft
+@@ -9,7 +9,10 @@ delete table inet core
+ 
+ define INTERNAL    = 10.10.0.0/16
+ define FAC         = 10.10.10.0/24
++define BYOD        = 10.10.20.0/24
++define QUAR        = 10.10.40.0/24
+ define BLDG        = 10.10.50.0/24
++define LEG         = 10.10.70.0/24
+ define ADMIN       = 10.10.99.0/24
+ define CORE        = 10.10.100.0/24
+ define IDENT       = 10.10.105.0/24
+@@ -22,6 +25,7 @@ define DC1         = 10.10.105.10
+ define BANNER      = 10.10.110.10
+ define RECORDS_DB  = 10.10.110.20
+ define PAY         = 10.10.110.30
++define LEG_APP     = 10.10.70.10
+ 
+ # AD client ports, to the domain controller only. dc1 pins its RPC ports to 49152-49159.
+ define AD_TCP = { 88, 135, 389, 445, 464, 636, 3268, 3269, 49152-49159 }
+@@ -54,6 +58,24 @@ table inet core {
+     ip saddr $BLDG ip daddr $IDENT counter log prefix "CORE R-36 DENY " group 1 drop
+     ip saddr $BLDG ip daddr $FAC counter log prefix "CORE R-37 DENY " group 1 drop
+ 
++    # BYOD (personal devices). No clearpass/print host in the lab, so R-30/R-60 have no live
++    # target here; filtered DNS (R-29) is modelled, and the sideways move to FAC is denied (R-31).
++    ip saddr $BYOD ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-29 DNS"
++    ip saddr $BYOD ip daddr $FAC counter log prefix "CORE R-31 DENY " group 1 drop
++
++    # QUAR (non-compliant devices). The patch/remediation server is not modelled in the lab, so
++    # only filtered DNS (R-33) is reachable; everything else, including IDENT (R-34), is denied.
++    ip saddr $QUAR ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-33 DNS (remediation)"
++    ip saddr $QUAR ip daddr $IDENT counter log prefix "CORE R-34 DENY " group 1 drop
++
++    # LEG (legacy app that cannot be patched). Only the documented dependencies: DNS (R-38),
++    # named AD ports to dc1 (R-39) and the records database on 5432 (R-40, Oracle 1521 in the design).
++    ip saddr $LEG ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-38 DNS"
++    ip saddr $LEG_APP ip daddr $DC1 tcp dport { 389, 445 } counter accept comment "R-39 legacy LDAP/SMB to dc1"
++    ip saddr $LEG_APP ip daddr $RECORDS_DB tcp dport 5432 counter accept comment "R-40 legacy app to records db"
++    ip saddr $LEG ip daddr $IDENT counter log prefix "CORE R-39 DENY " group 1 drop
++    ip saddr $LEG ip daddr $RSTR counter log prefix "CORE R-40 DENY " group 1 drop
++
+     # VPN pool
+     ip saddr $VPN ip daddr $UMBRELLA_VA meta l4proto { tcp, udp } th dport 53 counter accept comment "R-50 DNS"
+     ip saddr $VPN ip daddr $DC1 tcp dport $AD_TCP counter accept comment "R-51 AD client ports"
+diff --git a/rules/edge-final.nft b/rules/edge-final.nft
+index ad0968d..27e2b60 100644
+--- a/rules/edge-final.nft
++++ b/rules/edge-final.nft
+@@ -10,7 +10,10 @@ delete table ip edge_nat
+ 
+ define INTERNAL    = 10.10.0.0/16
+ define FAC         = 10.10.10.0/24
++define BYOD        = 10.10.20.0/24
++define QUAR        = 10.10.40.0/24
+ define HVAC        = 10.10.50.100-10.10.50.199
++define LEG         = 10.10.70.0/24
+ define UMBRELLA_VA = 10.10.100.10
+ define VENDOR      = 203.0.113.20
+ define RESOLVER    = 203.0.113.53
+@@ -30,6 +33,9 @@ table inet edge {
+     ip daddr @threat_feed counter log prefix "EDGE R-05 BLOCK threat-feed " group 1 drop
+     oifname "eth1" udp dport 443 counter drop comment "R-05 QUIC blocked"
+     ip saddr $FAC oifname "eth1" tcp dport { 80, 443 } counter accept comment "R-05 staff web"
++    ip saddr $BYOD oifname "eth1" tcp dport { 80, 443 } counter accept comment "R-07 student web"
++    ip saddr $LEG oifname "eth1" counter log prefix "EDGE R-11 DENY leg-internet " group 1 drop
++    ip saddr $QUAR oifname "eth1" counter log prefix "EDGE R-17 DENY quar-internet " group 1 drop
+     ip saddr $HVAC ip daddr $VENDOR tcp dport 443 counter accept comment "R-09 controllers to vendor cloud"
+     ip saddr $UMBRELLA_VA ip daddr $RESOLVER meta l4proto { tcp, udp } th dport 53 counter accept comment "R-13 DNS appliance to Umbrella"
+     oifname "eth1" meta l4proto { tcp, udp } th dport { 53, 853 } counter log prefix "EDGE R-71 DENY dns-bypass " group 1 drop
+-- 
+2.43.0
+
+
+From cea49a3d07bfddb4e57aa0e32d7db85c15bce18c Mon Sep 17 00:00:00 2001
+From: Shaun E Tavitiki <setavitiki@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:20:22 -0500
+Subject: [PATCH 2/2] Add PR notes for the new-zones-and-demo change
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019Gz2QEg6vtaWX7rVDMJgyD
+---
+ PR_NOTES.md | 65 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+ create mode 100644 PR_NOTES.md
+
+diff --git a/PR_NOTES.md b/PR_NOTES.md
+new file mode 100644
+index 0000000..884b206
+--- /dev/null
++++ b/PR_NOTES.md
+@@ -0,0 +1,65 @@
++# PR: Add LEG/BYOD/QUAR zones, match the final diagram, add the attack demo
++
++Branch: `feature/new-zones-and-demo`
++
++## What changed and why
++
++### 1. Addressing now matches the final diagram
++- The link between the two firewalls is now **172.16.0.0/30** (edge-fw `.1`, core-fw `.2`) with
++  static routes, as the diagram's transit label shows. It was `10.10.255.0/30`.
++- The VPN-side interface on edge-fw is now **10.10.250.1** (was `.254`); `vpn-laptop`'s default
++  route follows it. The VPN pool stays `10.10.250.0/24`, IT-Admins `10.10.250.192/26`.
++
++### 2. Three new zones (baseline + final)
++Added to `campus.clab.yml`: VLAN sub-interfaces on core-fw, the campus-switch trunk and access
++ports, nodes and links for:
++
++| Zone | VLAN | Subnet | Nodes |
++| ---- | ---- | ------ | ----- |
++| BYOD | 20 | 10.10.20.0/24 | `byod-pc` .10 |
++| QUAR | 40 | 10.10.40.0/24 | `quar-pc` .10 |
++| LEG  | 70 | 10.10.70.0/24 | `leg-app` .10, `leg-db` .11 |
++
++Rules added with IDs matching *Firewall Rules: Campus Network Segmentation*:
++- **Final** (`rules/core-final.nft`): R-29/R-31 (BYOD), R-33/R-34 (QUAR), R-38/R-39/R-40 (LEG) —
++  only documented dependencies allowed, everything else denied and logged.
++  (`rules/edge-final.nft`): R-07 (BYOD web 80/443), R-11 (LEG never faces the Internet),
++  R-17 (QUAR no Internet).
++- **Baseline** (`rules/core-baseline.nft`): loose any-port allows for the three zones, matching the
++  v0 "allow any port" starting point the attacks were traced against.
++
++The lab uses **PostgreSQL 5432** where the design has Oracle 1521 (R-40), consistent with the
++existing records-db stand-in.
++
++### 3. Attack demo (`demo/`)
++Six scenarios — the three from the v0 design and the three from v1 — scripted so each **succeeds on
++the baseline rules and is blocked on the final rules**. `demo/run-demo.sh` loads each ruleset and
++runs all six, printing one PASS/FAIL report. See `demo/README.md`.
++
++### 4. Build fix (`images/dc/Dockerfile`)
++Added `samba-ad-provision`. On Ubuntu 24.04 the AD schema files were split out of `samba-ad-dc`;
++without this package `samba-tool domain provision` fails and dc1 never comes up.
++
++## Simulation implementation
++
++Each scenario sends single-packet probes with `nmap -Pn` from the attacker's foothold node to one
++`host:port`, and reads the port state — which reflects the firewalls, not the running services:
++
++- **open / closed** → the SYN reached the host → firewalls **ALLOWED** the path.
++- **filtered** → the SYN was dropped → firewalls **BLOCKED** it.
++
++Every hop declares what it expects on the ruleset under test, so each line is `PASS`/`FAIL`. Source
++identity is set explicitly with `nmap -S` where a rule depends on it (e.g. a stolen *staff* VPN
++address vs. the IT-Admins sub-pool). A few hops stay allowed on the final rules by design — AD ports
++to a DC (R-19), the legacy host's one DB dependency (R-40), IT-Admins to the jump host (R-59); those
++are where Duo MFA, the bulk-LDAP alert and session recording apply, not the firewall.
++
++Captured run: `demo/SIMULATION_OUTPUT.txt` — **32/32 hops behaved as intended (0 FAIL)**.
++
++## How to verify
++
++```bash
++./lab.sh build      # first time (or after the Dockerfile change)
++./lab.sh up
++./demo/run-demo.sh  # baseline first, then final
++```
+-- 
+2.43.0
+

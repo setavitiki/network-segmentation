@@ -1,0 +1,83 @@
+Campus Segmentation Lab - attack simulation output
+Generated 2026-12-08 02:18 UTC by demo/run-demo.sh
+Result: 32/32 hops behaved as the ruleset intends (0 FAIL).
+
+==================================================================
+  RULE SET: baseline
+==================================================================
+
+  Scenario 1: Stolen VPN login -> jump host -> admin zone  [baseline]
+    [PASS] stolen STAFF VPN (.10) -> jump host SSH                 open (reached)     -> ALLOWED
+    [PASS] stolen STAFF VPN (.10) -> jump host RDP                 closed (reached)   -> ALLOWED
+    [PASS] IT-Admins VPN (.200) -> jump host SSH (R-59, by design) open (reached)     -> ALLOWED
+    (note) Final: only the IT-Admins sub-pool reaches jump; a stolen staff login is dropped. Duo MFA (R-63) covers the rest.
+
+  Scenario 2: Phished staff PC -> records DB / payments / DCs  [baseline]
+    [PASS] staff PC -> records DB directly (R-20: no DB port)      open (reached)     -> ALLOWED
+    [PASS] staff PC -> payment portal, non-Finance (R-20: Finance only) open (reached)     -> ALLOWED
+    [PASS] staff PC -> domain controller AD port (R-19, by design) open (reached)     -> ALLOWED
+    (note) Final: Banner is 443-only, payments are Finance-group-only; the DC path stays open but is where detection (bulk-LDAP alert, Duo) applies.
+
+  Scenario 3: Compromised HVAC controller -> DCs / staff PCs  [baseline]
+    [PASS] HVAC controller -> domain controller LDAP (R-36)        open (reached)     -> ALLOWED
+    [PASS] HVAC controller -> staff PC SMB (R-37)                  closed (reached)   -> ALLOWED
+    (note) Final: a building controller has no path to IDENT or FAC; either attempt is denied, logged and alerted.
+
+  Scenario 4: Legacy host -> domain controller / records DB  [baseline]
+    [PASS] legacy app -> records DB 5432 (R-40, documented dependency) open (reached)     -> ALLOWED
+    [PASS] legacy app -> records DB on another port (R-40: 5432 only) closed (reached)   -> ALLOWED
+    [PASS] legacy app -> Banner app (R-40: records DB only)        open (reached)     -> ALLOWED
+    [PASS] legacy app -> domain controller RDP (R-39: LDAP/SMB only) closed (reached)   -> ALLOWED
+    (note) Final: the legacy host keeps only its two named dependencies; broad pivoting into RSTR/IDENT is dropped.
+
+  Scenario 5: Compromised BYOD -> staff PC / domain controller  [baseline]
+    [PASS] BYOD -> staff PC SMB (R-31: deny + log)                 closed (reached)   -> ALLOWED
+    [PASS] BYOD -> domain controller SMB (R-30: NAC portal only)   open (reached)     -> ALLOWED
+    (note) Final: personal devices get filtered DNS and the NAC portal only; managed PCs and the DCs are denied.
+
+  Scenario 6: Quarantined device -> domain controller / records DB  [baseline]
+    [PASS] QUAR -> domain controller LDAP (R-34: deny)             open (reached)     -> ALLOWED
+    [PASS] QUAR -> Core services host, non-DNS port (R-33: remediation DNS only) closed (reached)   -> ALLOWED
+    (note) Final: a quarantined device reaches remediation DNS and nothing else; the path to identity and Core services is gone.
+
+==================================================================
+  RULE SET: final
+==================================================================
+
+  Scenario 1: Stolen VPN login -> jump host -> admin zone  [final]
+    [PASS] stolen STAFF VPN (.10) -> jump host SSH                 filtered (dropped) -> BLOCKED
+    [PASS] stolen STAFF VPN (.10) -> jump host RDP                 filtered (dropped) -> BLOCKED
+    [PASS] IT-Admins VPN (.200) -> jump host SSH (R-59, by design) open (reached)     -> ALLOWED
+    (note) Final: only the IT-Admins sub-pool reaches jump; a stolen staff login is dropped. Duo MFA (R-63) covers the rest.
+
+  Scenario 2: Phished staff PC -> records DB / payments / DCs  [final]
+    [PASS] staff PC -> records DB directly (R-20: no DB port)      filtered (dropped) -> BLOCKED
+    [PASS] staff PC -> payment portal, non-Finance (R-20: Finance only) filtered (dropped) -> BLOCKED
+    [PASS] staff PC -> domain controller AD port (R-19, by design) open (reached)     -> ALLOWED
+    (note) Final: Banner is 443-only, payments are Finance-group-only; the DC path stays open but is where detection (bulk-LDAP alert, Duo) applies.
+
+  Scenario 3: Compromised HVAC controller -> DCs / staff PCs  [final]
+    [PASS] HVAC controller -> domain controller LDAP (R-36)        filtered (dropped) -> BLOCKED
+    [PASS] HVAC controller -> staff PC SMB (R-37)                  filtered (dropped) -> BLOCKED
+    (note) Final: a building controller has no path to IDENT or FAC; either attempt is denied, logged and alerted.
+
+  Scenario 4: Legacy host -> domain controller / records DB  [final]
+    [PASS] legacy app -> records DB 5432 (R-40, documented dependency) open (reached)     -> ALLOWED
+    [PASS] legacy app -> records DB on another port (R-40: 5432 only) filtered (dropped) -> BLOCKED
+    [PASS] legacy app -> Banner app (R-40: records DB only)        filtered (dropped) -> BLOCKED
+    [PASS] legacy app -> domain controller RDP (R-39: LDAP/SMB only) filtered (dropped) -> BLOCKED
+    (note) Final: the legacy host keeps only its two named dependencies; broad pivoting into RSTR/IDENT is dropped.
+
+  Scenario 5: Compromised BYOD -> staff PC / domain controller  [final]
+    [PASS] BYOD -> staff PC SMB (R-31: deny + log)                 filtered (dropped) -> BLOCKED
+    [PASS] BYOD -> domain controller SMB (R-30: NAC portal only)   filtered (dropped) -> BLOCKED
+    (note) Final: personal devices get filtered DNS and the NAC portal only; managed PCs and the DCs are denied.
+
+  Scenario 6: Quarantined device -> domain controller / records DB  [final]
+    [PASS] QUAR -> domain controller LDAP (R-34: deny)             filtered (dropped) -> BLOCKED
+    [PASS] QUAR -> Core services host, non-DNS port (R-33: remediation DNS only) filtered (dropped) -> BLOCKED
+    (note) Final: a quarantined device reaches remediation DNS and nothing else; the path to identity and Core services is gone.
+
+Done. Expected summary:
+  baseline  - every attack hop ALLOWED (segmentation not yet enforced)
+  final     - over-reach hops BLOCKED; only documented paths (R-19, R-40, R-59) stay open.

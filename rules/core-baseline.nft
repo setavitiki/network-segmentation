@@ -7,7 +7,10 @@ delete table inet core
 
 define INTERNAL = 10.10.0.0/16
 define FAC      = 10.10.10.0/24
+define BYOD     = 10.10.20.0/24
+define QUAR     = 10.10.40.0/24
 define BLDG     = 10.10.50.0/24
+define LEG      = 10.10.70.0/24
 define ADMIN    = 10.10.99.0/24
 define CORE     = 10.10.100.0/24
 define IDENT    = 10.10.105.0/24
@@ -28,5 +31,8 @@ table inet core {
     ip saddr $CORE  ip daddr $IDENT counter accept comment "R-55"
     ip saddr $RSTR  ip daddr { $IDENT, $CORE } counter accept comment "R-56, R-57"
     ip saddr $IDENT ip daddr $CORE counter accept comment "R-58"
+    ip saddr $BYOD  ip daddr { $FAC, $CORE, $IDENT } counter accept comment "R-29 to R-31 any port"
+    ip saddr $QUAR  ip daddr { $CORE, $IDENT } counter accept comment "R-33, R-34 any port"
+    ip saddr $LEG   ip daddr { $CORE, $IDENT, $RSTR } counter accept comment "R-38 to R-40 any port"
   }
 }

@@ -8,10 +8,13 @@ A working slice of our campus network design, built with [Containerlab](https://
                               \     /
                                 isp
                                  |
-  vpn-laptop -------------- edge-fw -------------- core-fw ===== 802.1Q trunk ===== campus-sw
-  10.10.250.10  staff                                (gateway for every VLAN)          |
+  vpn-laptop ----- edge-fw ===== 172.16.0.0/30 ===== core-fw ===== 802.1Q trunk ===== campus-sw
+  10.10.250.10  staff   .1      transit, static routes   (gateway for every VLAN)       |
   10.10.250.200 IT admins                                                 VLAN 10   staff-pc    10.10.10.10    FAC
+    gw 10.10.250.1                                                        VLAN 20   byod-pc     10.10.20.10    BYOD
+                                                                          VLAN 40   quar-pc     10.10.40.10    QUAR
                                                                           VLAN 50   hvac        10.10.50.100   BLDG
+                                                                          VLAN 70   leg-app     10.10.70.10    LEG (leg-db .11)
                                                                           VLAN 99   jump        10.10.99.10    ADMIN
                                                                           VLAN 100  dns         10.10.100.10   CORE
                                                                           VLAN 105  dc1         10.10.105.10   IDENT
@@ -29,6 +32,8 @@ A working slice of our campus network design, built with [Containerlab](https://
 | records-db | RSTR | PostgreSQL records database (stands in for Oracle under Banner) |
 | jump | ADMIN | OpenSSH jump host |
 | staff-pc, vpn-laptop, hvac | FAC, VPN, BLDG | Client tools: nmap, curl, dig, kinit, smbclient, ldapsearch, psql, impacket |
+| byod-pc, quar-pc | BYOD, QUAR | Personal device and a quarantined device (same client tools) |
+| leg-app, leg-db | LEG | Legacy app host and its database (PostgreSQL 5432, stands in for Oracle 1521) |
 | attacker | EXT | Kali Linux: nmap, hydra, impacket, tcpdump |
 | cloud | EXT | Canvas and HVAC vendor stand-ins (nginx), Internet DNS (dnsmasq) |
 
@@ -95,6 +100,18 @@ images/             Dockerfiles: net (firewalls, switch), node (hosts, servers),
 bin/                start-up script for every node, and the firewall rule loader
 config/             DNS, web, Kerberos and database settings
 rules/              nftables rules for each firewall: final and baseline
+demo/               six attack scenarios (baseline vs final) and a runner; see demo/README.md
+```
+
+## Demo
+
+`demo/run-demo.sh` re-runs the six project attack scenarios against both rule sets and prints one
+report: each attack succeeds on the loose baseline and is blocked on the final rules. See
+[`demo/README.md`](demo/README.md) and the captured [`demo/SIMULATION_OUTPUT.txt`](demo/SIMULATION_OUTPUT.txt).
+
+```bash
+./lab.sh up
+./demo/run-demo.sh
 ```
 
 ## Change it
